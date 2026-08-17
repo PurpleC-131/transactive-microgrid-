@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: transactive-microgrid
+    runtime: python
+    plan: free
+    startCommand: python hmi/app.py
+    buildCommand: pip install -r requirements.txt
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11"
