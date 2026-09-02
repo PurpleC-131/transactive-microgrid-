@@ -1,10 +1,6 @@
 # Transactive Microgrid Dashboard
 
-A live P2P energy-market simulation built with **Dash + Plotly**. Prosumers trade
-solar surplus, a community battery arbitrages, and the grid imports/exports at
-regulated tariffs — with a **live trading desk** anyone can place orders into.
-
-![Dashboard preview](hmi/app.py)
+A live P2P energy-market simulation built with **Dash + Plotly**. Prosumers trade solar surplus, a community battery arbitrages, and the grid imports/exports at regulated tariffs — with a **live trading desk** where submitted standing orders persist in the market until filled.
 
 ## Run locally
 
@@ -16,48 +12,54 @@ python hmi/app.py
 # open http://127.0.0.1:8050
 ```
 
-## Place a trade (interactive)
+## Place a standing order (improved)
 
-Use the **Trading desk** panel on the dashboard:
-- choose a name / prosumer,
-- pick **Buy** or **Sell**,
-- set quantity (kWh) and price (€/kWh),
-- click **Submit order**.
+Unlike the old one-shot orders, submitted orders now **persist in the market** each tick until they are fully filled — either by matching with another prosumer's order or by the grid at the regulated tariff. You can submit multiple standing orders; they remain active until filled.
 
-Your order enters the order book and clears on the next tick (~1.5s). If it
-matches, you'll see the trade in **Recent settlements** and your balance shift in
-the **balances** chart.
+- **Buy** or **Sell** a quantity at your chosen price.
+- The order appears in the **live order book** each tick.
+- If it matches, you'll see the trade in **Recent settlements** and your balance shifts.
+- If it doesn't match this tick, it stays in the market for the next tick.
+- Use **Cancel my orders** to remove all your standing orders at once.
 
-## Deploy on Render (public link)
+## Deploy on Hugging Face Spaces
 
-The project ships a `render.yaml` for one-click deploy. If Render asks for a
-**Start Command**, use:
+The project now ships a `Dockerfile` for one-click deployment on Hugging Face Spaces.
 
-```
-python hmi/app.py
-```
+1. **Push to GitHub** (you've already set the remote):
+   ```powershell
+   git push -u origin main
+   ```
+   (This will open a browser to sign into GitHub / Git Credential Manager.)
 
-and the **Build Command** is:
+2. **Create the Space** on Hugging Face:
+   - Go to https://huggingface.co/spaces/new
+   - SDK: **Docker**
+   - Name: e.g. `transactive-microgrid-hf`
+   - **Import from GitHub**: paste your GitHub repo URL (`https://github.com/PurpleC-131/transactive-microgrid-.git`)
+   - Click **Create space**.
 
-```
-pip install -r requirements.txt
-```
+3. HF Spaces will auto-build the Docker image using the `Dockerfile` at root,
+   then deploy your app. It runs on port **7860** (set by the `PORT` environment
+   variable). Your public link will be `https://<space-name>.hf.space`.
 
-Steps:
-1. Push this repo to GitHub.
-2. https://render.com → **New + → Web Service** → connect the repo.
-3. Render auto-reads `render.yaml` → click **Deploy**.
-4. You get a public `https://<name>.onrender.com` link to share.
-
-> The free tier sleeps after ~15 min of inactivity; the first visit after an
-> idle period has a short cold-start (~30–60s). Everyone who opens the link
-> trades into the *same* live market (great for demos).
+> **Note**: The free tier sleeps after ~15 min of inactivity and has a short
+> cold-start (~30–60s). Everyone who opens the link trades into the *same* live
+> market — perfect for a shared demo.
 
 ## Project layout
 
-| Path        | What's inside |
-|-------------|---------------|
-| `hmi/app.py`      | Dash dashboard + callbacks |
-| `microgrid/`      | simulator, market, ledger, forecast, network |
-| `requirements.txt`| Python dependencies |
-| `render.yaml`     | Render deploy definition |
+| Path                | What's inside |
+|---------------------|---------------|
+| `hmi/app.py`        | Dash dashboard + callbacks (persistent standing orders) |
+| `microgrid/`        | simulator, market, ledger, forecast, network |
+| `requirements.txt`  | Python dependencies |
+| `Dockerfile`        | HF Spaces deployment definition |
+| `render.yaml`       | Render deploy definition (kept for reference) |
+| `.gitignore`        | Excludes `__pycache__`, `.venv`, etc. |
+
+## Local vs HF Spaces port
+
+- **Local**: runs on `http://127.0.0.1:8050` (PORT env defaults to 8050).
+- **HF Spaces**: the `PORT` environment variable is automatically set to **7860**,
+  so the app binds `0.0.0.0:7860` without any code change.
