@@ -618,6 +618,7 @@ function renderKpis(all){
     {k:"open", l:"Open permits", n:all.filter(e=>e.isOpen).length, c:"--accent"},
     {k:"active", l:"Active", n:c("active"), c:"--ok"},
     {k:"issued", l:"Issued, not accepted", n:c("issued"), c:"--accent"},
+    {k:"ra", l:"Risk assessments with QHSE", n:all.filter(e=>e.isOpen && raState(e)==="sent").length, c:"--info"},
     {k:"isolation", l:"Isolation / LOTO", n:c("isolation"), c:"--violet"},
     {k:"locks", l:"Locks in force", n:locks, c:"--violet"},
     {k:"suspended", l:"Suspended", n:c("suspended"), c:"--warn"},
@@ -690,6 +691,7 @@ function filtered(all){
       if(ui.kpi==="overdue" && !e.overdue) return false;
       if(ui.kpi==="attention" && !needsAttention(e)) return false;
       if(ui.kpi==="locks" && !isoOf(e.id).some(inForce)) return false;
+      if(ui.kpi==="ra" && !(e.isOpen && raState(e)==="sent")) return false;
       if(ui.kpi==="closedToday"){ const t=new Date(); t.setHours(0,0,0,0); if(!(e.status==="closed" && e.closed && new Date(e.closed)>=t)) return false; }
       if(STATUS[ui.kpi] && e.status!==ui.kpi) return false;
     } else {
