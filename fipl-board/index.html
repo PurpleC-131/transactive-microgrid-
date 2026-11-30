@@ -412,11 +412,12 @@ body.tv .table-wrap{max-height:calc(100vh - 330px);scroll-behavior:auto}
   <section class="alerts" id="alerts" aria-label="Attention"></section>
   <section class="panel">
     <div class="views" id="views" role="tablist" aria-label="View">
-      <button type="button" data-view="overview">Plants overview</button><button type="button" data-view="board" class="on">Board</button><button type="button" data-view="timeline">Timeline</button><button type="button" data-view="analytics">Analytics</button>
+      <button type="button" data-view="overview">Plants overview</button><button type="button" data-view="board" class="on">Board</button><button type="button" data-view="timeline">Timeline</button><button type="button" data-view="observations">Observations</button><button type="button" data-view="analytics">Analytics</button>
     </div>
     <div id="vOverview" hidden></div>
     <div id="vTimeline" hidden></div>
     <div id="vAnalytics" hidden></div>
+    <div id="vObservations" hidden></div>
     <div id="vBoard">
     <div class="toolbar">
       <div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="q" type="search" placeholder="Search job, PTW code, tag, location, remark" aria-label="Search permits"></div>
@@ -489,6 +490,7 @@ let updates = [];              // [{id,...}] sorted by at asc
 let settings = {leadsCanClose:false, longRunDays:7, gasRetestHours:4, revalidateHours:12,
   gas:{o2min:19.5, o2max:23.5, lel:10, lelHot:0, h2s:10, co:25}};
 let iso = [], gas = [], photos = [], jsas = {}, units = {}, plantInfo = {}, events = [], plantlog = [];
+let risks = {}, observations = [];
 const ARTIFACT_URL = location.href.split("#")[0];
 const UNIT_MODES = {
   running:{label:"Running", c:"--ok", hint:"On load, synchronised to grid"},
@@ -514,7 +516,7 @@ const unitName = k => { const u = UNIT_INDEX[k]; if(!u) return ""; return u.plan
 const unitState = k => units[k] || {mode:"running"};
 const unitOpts = (pk, cur) => `<option value="">Balance of plant / not unit-specific</option>` + (PLANTS[pk]||PLANTS.afam).units.map(u => `<option value="${u.k}"${u.k===cur?" selected":""}>${u.label} · ${u.tech} · ${u.mw} MW</option>`).join("");
 let names = {};                // id -> display name
-const ui = {plant:(()=>{ try{ const v = localStorage.getItem("ptw-plant"); return v && (v==="all"||PLANTS[v]) ? v : "all"; }catch{ return "all"; } })(), q:"", scope:"open", dept:"", type:"", kpi:"", sort:{k:"sn", d:-1}, drawer:null, dtab:"overview", tv:false, view:"board", tlSpan:7};
+let ui = {plant:(()=>{ try{ const v = localStorage.getItem("ptw-plant"); return v && (v==="all"||PLANTS[v]) ? v : "all"; }catch{ return "all"; } })(), q:"", scope:"open", dept:"", type:"", kpi:"", sort:{k:"sn", d:-1}, drawer:null, dtab:"overview", tv:false, view:"board", tlSpan:7, obsType:"", obsStatus:"open", obsQ:""};
 let loaded = {permits:false, updates:false};
 let lastSync = null, prevStatus = new Map(), flashIds = new Set();
 let ai = null, aiOff = false, reviews = {};           // reviews: permitId -> saved AI review
@@ -589,6 +591,7 @@ function render(){
   renderPlantTabs(full); renderUnit(); renderKpis(all); renderAlerts(all); renderDeptBar(all); renderTable(all);
   if(ui.view==="overview") renderOverview(all);
   if(ui.view==="timeline") renderTimeline(all);
+  if(ui.view==="observations") renderObservations(all);
   if(ui.view==="analytics") renderAnalytics(all);
   if(ui.drawer) renderDrawer(full.find(e => e.id===ui.drawer));
   resolveNames(full);
@@ -646,6 +649,14 @@ function renderAlerts(all){
   for(const e of all.filter(e=>e.overdue)) A("danger", e.id, "PAST VALIDITY", `<code>${esc(e.code)}</code>${esc(e.job)} · expired ${dur(Date.now()-new Date(e.validUntil))} ago`);
   for(const e of all){ const g = gasDueLive(e); if(g) A("danger", e.id, "GAS TEST DUE", `<code>${esc(e.code)}</code>${esc(g.why)}`); }
   for(const e of all){ const ms = expiringSoon(e); if(ms) A("warn", e.id, "EXPIRES SOON", `<code>${esc(e.code)}</code>validity ends in ${dur(ms)}${role==="admin"?". Revalidate or hand back.":""}`); }
+  for(const e of all){ if(!e.isOpen) continue; const rs = raState(e);
+    if(rs==="sent") A("warn", e.id, "RA WITH QHSE", `<code>${esc(e.code)}</code>risk assessment sent ${dur(Date.now()-new Date(risks[e.id].sentAt))} ago, awaiting QHSE. The permit cannot be issued yet.`);
+    else if(rs==="rejected") A("danger", e.id, "RA RETURNED", `<code>${esc(e.code)}</code>${esc(risks[e.id].qhseNote || "QHSE returned the risk assessment. Revise it and send it again.")}`);
+    else if((rs==="none"||rs==="draft") && (e.status==="requested"||e.status==="isolation")) A("warn", e.id, "RA NOT SENT", `<code>${esc(e.code)}</code>risk assessment must reach QHSE before this permit is issued.`);
+  }
+  { const keys = ui.plant==="all" ? Object.keys(PLANTS) : [ui.plant];
+    for(const o of observations.filter(o => obsOpen(o) && (o.severity==="high"||o.severity==="critical") && keys.includes(PLANTS[o.plant]?o.plant:"afam")))
+      items.push(`<button type="button" class="alert danger" data-obsview="1"><b>OBSERVATION</b>${esc(OBS_TYPES[o.type]?.label||"Observation")} · ${esc(o.location || PLANTS[o.plant]?.name || "Site")} · ${esc((OBS_SEVERITY[o.severity]||OBS_SEVERITY.high).label)} severity, action open</button>`); }
   for(const s of simops(all)){
     const codes = s.arr.map(e=>`<code>${esc(e.code)}</code>`).join(" + ");
     if(s.kind==="tag") A("warn", s.arr[0].id, "SIMOPS", `${s.arr.length} live permits on ${esc(s.key)}: ${codes}. Confirm shared isolations.`);
@@ -749,8 +760,8 @@ function renderDrawer(e){
   scroll = layer.querySelector(".drawer")?.scrollTop || 0;
   const st = STATUS[e.status]||STATUS.requested, ty = TYPES[e.type];
   const nIso = isoOf(e.id).length, nGas = gasOf(e.id).length, nPh = photosOf(e.id).length;
-  const tabs = [["overview","Overview"],["iso",`Isolations<b>${nIso}</b>`],["gas",`Gas tests<b>${nGas}</b>`],["photos",`Photos<b>${nPh}</b>`],["safety","JSA &amp; safety"],["history","History"]];
-  const body = {overview:overviewTab, iso:isoTab, gas:gasTab, photos:photoTab, safety:safetyTab, history:historyTab}[ui.dtab] || overviewTab;
+  const tabs = [["overview","Overview"],["risk",`Risk &amp; QHSE${raState(e)==="acknowledged"?"":`<b>${raState(e)==="sent"?"Q":"!"}</b>`}`],["iso",`Isolations<b>${nIso}</b>`],["gas",`Gas tests<b>${nGas}</b>`],["photos",`Photos<b>${nPh}</b>`],["safety","JSA &amp; safety"],["history","History"]];
+  const body = {overview:overviewTab, risk:riskTab, iso:isoTab, gas:gasTab, photos:photoTab, safety:safetyTab, history:historyTab}[ui.dtab] || overviewTab;
   layer.innerHTML = `<div class="scrim" data-close="1"><aside class="drawer" role="dialog" aria-label="Permit ${esc(e.code)}">
     <div class="mh"><div><div class="k">S/N ${String(e.sn).padStart(3,"0")} · ${esc(PLANTS[plantOf(e)].name)}${unitOf(e)&&plantOf(e)!=="afam"?" "+esc(UNIT_INDEX[unitOf(e)]?.label||""):unitOf(e)?" · "+esc(UNIT_INDEX[unitOf(e)]?.label||""):""} · ${ty?ty.label:"Permit"}${e.sample?" · SAMPLE":""}</div><h2>${esc(e.job)}</h2>
       <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="code">${esc(e.code)}</span><span class="pill" style="--pc:${sc(e.status)}"><i></i>${st.label}</span>${e.overdue?'<span class="pill" style="--pc:var(--danger)"><i></i>Past validity</span>':""}${unitConflict(e)?'<span class="pill" style="--pc:var(--danger)"><i></i>Unit conflict</span>':""}${gasDueLive(e)?'<span class="pill" style="--pc:var(--danger)"><i></i>Gas test due</span>':""}</div></div>
@@ -802,9 +813,131 @@ function overviewTab(e){
       ${kv("Planned isolations", esc(e.isolations).replace(/\n/g,"<br>"))}
       ${kv("Gas test", e.gasTest?"Required before entry and at each restart":"")}
       ${kv("CO2 system", e.co2Inhibited?"Fire suppression inhibited for enclosure entry. Restore on exit.":"")}
+      ${kv("Risk assessment", `<span class="lk-state" style="--pc:var(${RA_STATE[raState(e)].c})">${RA_STATE[raState(e)].label}</span>${risks[e.id]?.qhseRef?` · ${esc(risks[e.id].qhseRef)}`:""}${raState(e)!=="acknowledged"?` · <button class="lk" type="button" data-dtab="risk">Open</button>`:""}`)}
       ${kv("Remark", esc(e.remark))}
     </dl>
     ${role==="admin" ? `<div id="delZone"><button class="btn" type="button" data-act="askdel" style="color:var(--danger)">Delete permit</button></div>` : ""}`;
+}
+
+/* ---------- risk assessment & QHSE ---------- */
+function riskTab(e){
+  const r = risks[e.id] || null, st = raState(e), meta = RA_STATE[st];
+  const can = role==="admin" || role==="lead";
+  const editable = can && (st==="none" || st==="draft" || st==="rejected");
+  const opts = (cur, d) => [1,2,3,4,5].map(n => `<option value="${n}"${String(cur||d)===String(n)?" selected":""}>${n}</option>`).join("");
+  const lineList = v => String(v||"").split("\n").map(x=>x.trim()).filter(Boolean);
+  const band = s => { const b = s ? RISK_BAND(s) : null; return b ? `<span class="lk-state" style="--pc:var(${b.c})">${b.label} · ${s}</span>` : '<span class="dash">-</span>'; };
+
+  if(editable){
+    const meta2 = st==="rejected" ? `<div class="banner warn">QHSE returned this assessment${r?.qhseNote?`: ${esc(r.qhseNote)}`:""}. Revise it and send it again.</div>` : "";
+    return `<h3 class="sec">Risk assessment</h3>
+      <div class="ai-card" style="--violet:var(--accent)"><div>Assess the job before the permit is granted. The permit cannot be issued until the assessment is sent to QHSE and accepted.</div>
+        <div class="ai-meta">Status: ${meta.label}${r?.updatedAt?` · last saved ${fmtDT(r.updatedAt)} by ${esc(who(r.updatedBy))}`:""}</div></div>
+      ${meta2}
+      <div class="grid2">
+        <div class="fld"><label for="ra_activity">Activity and scope</label><input id="ra_activity" maxlength="200" value="${esc(r?.activity||e.job)}"></div>
+        <div class="fld"><label for="ra_persons">Persons at risk</label><input id="ra_persons" maxlength="160" value="${esc(r?.persons||"")}" placeholder="e.g. Permit holder, 2 fitters, fire watch"></div>
+        <div class="fld full"><label for="ra_hazards">Hazards identified * (one per line)</label><textarea id="ra_hazards" maxlength="1500" placeholder="e.g. Fuel gas release when the skid is opened">${esc(r?.hazards||"")}</textarea></div>
+        <div class="fld full"><label for="ra_controls">Control measures * (one per line)</label><textarea id="ra_controls" maxlength="1500" placeholder="e.g. ESV closed, vented and gas tested before work">${esc(r?.controls||"")}</textarea></div>
+        <div class="fld"><label for="ra_sev">Severity before controls (1-5)</label><select id="ra_sev">${opts(r?.severity,3)}</select></div>
+        <div class="fld"><label for="ra_lik">Likelihood before controls (1-5)</label><select id="ra_lik">${opts(r?.likelihood,3)}</select></div>
+        <div class="fld"><label for="ra_rsev">Residual severity (1-5)</label><select id="ra_rsev">${opts(r?.residualSeverity,2)}</select></div>
+        <div class="fld"><label for="ra_rlik">Residual likelihood (1-5)</label><select id="ra_rlik">${opts(r?.residualLikelihood,2)}</select></div>
+      </div>
+      <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+        <div class="ai-note">Inherent risk: ${band(raScore(r?.severity||3, r?.likelihood||3))}</div>
+        <div class="ai-note">Residual risk: ${band(raScore(r?.residualSeverity||2, r?.residualLikelihood||2))}</div>
+      </div>
+      <div class="ai-note">Score is severity × likelihood. 1 to 4 low, 5 to 9 medium, 10 to 15 high, 16 to 25 critical. The same rules apply at all three plants.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" type="button" data-act="rasave">Save draft</button>
+        <button class="btn pri" type="button" data-act="rasend">Send to QHSE</button>
+      </div>`;
+  }
+
+  if(!r){
+    return `<h3 class="sec">Risk assessment</h3><div class="ai-card"><div>No risk assessment has been prepared for this permit.</div><div class="ai-meta">${can?"Use the Risk assessment tab to complete it and send it to QHSE.":"Ask the permit holder or an administrator to prepare it."}</div></div>`;
+  }
+
+  const haz = lineList(r.hazards), ctl = lineList(r.controls);
+  return `<h3 class="sec">Risk assessment</h3>
+    <div class="ai-card" style="--violet:${st==="acknowledged"?"var(--ok)":st==="rejected"?"var(--danger)":"var(--warn)"}">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="lk-state" style="--pc:var(${meta.c})">${meta.label}</span><b>${esc(r.activity||e.job)}</b></div>
+      <div class="ai-note">${st==="acknowledged"
+        ? `Accepted by QHSE ${fmtDT(r.qhseAt)}${r.qhseRef?` · ${esc(r.qhseRef)}`:""}${r.qhseBy?` · ${esc(r.qhseBy)}`:""}`
+        : st==="sent"
+        ? `Sent to QHSE ${fmtDT(r.sentAt)} by ${esc(who(r.sentBy))}. The permit cannot be issued until QHSE accepts this assessment.`
+        : `Returned by QHSE ${fmtDT(r.qhseAt)}${r.qhseNote?`: ${esc(r.qhseNote)}`:""}. Revise it and send it again.`}</div>
+    </div>
+    <dl class="kv">
+      <dt>Inherent risk</dt><dd>${band(raScore(r.severity,r.likelihood))} <span class="ai-note">severity ${esc(r.severity)} × likelihood ${esc(r.likelihood)}</span></dd>
+      <dt>Residual risk</dt><dd>${band(raScore(r.residualSeverity,r.residualLikelihood))} <span class="ai-note">severity ${esc(r.residualSeverity)} × likelihood ${esc(r.residualLikelihood)}</span></dd>
+      <dt>Persons at risk</dt><dd>${r.persons?esc(r.persons):'<span class="dash">Not stated</span>'}</dd>
+    </dl>
+    <h3 class="sec">Hazards identified</h3>
+    ${haz.length?`<ul>${haz.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:'<div class="ai-note">None listed.</div>'}
+    <h3 class="sec">Control measures</h3>
+    ${ctl.length?`<ul>${ctl.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:'<div class="ai-note">None listed.</div>'}
+    <div class="ai-note">Prepared by ${esc(who(r.preparedBy))} ${fmtDT(r.preparedAt)}${r.revisedAt?` · revised ${fmtDT(r.revisedAt)}`:""}. The risk assessment supports the issuing authority's judgement and does not replace it.</div>
+    ${st==="sent" && can ? `<h3 class="sec">QHSE decision</h3>
+      <div class="grid2">
+        <div class="fld"><label for="ra_qname">QHSE officer</label><input id="ra_qname" maxlength="80" placeholder="Name of the person accepting"></div>
+        <div class="fld"><label for="ra_ref">QHSE reference *</label><input id="ra_ref" maxlength="60" placeholder="e.g. QHSE/RA/2611-014"></div>
+        <div class="fld full"><label for="ra_qnote">Note</label><input id="ra_qnote" maxlength="200" placeholder="Conditions, or the reason for returning it"></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn pri" type="button" data-act="raack">Record QHSE acceptance</button>
+        <button class="btn" type="button" data-act="rareject" style="color:var(--danger)">Return to permit holder</button>
+      </div>` : ""}
+    ${(st==="acknowledged" || st==="rejected") && role==="admin" ? `<div><button class="btn" type="button" data-act="rarevise">Revise assessment</button></div>` : ""}`;
+}
+
+async function riskSave(e, send){
+  const val = id => (document.getElementById(id)?.value || "").trim();
+  const hazards = val("ra_hazards"), controls = val("ra_controls");
+  if(!hazards || !controls){ toast("List the hazards and the control measures before continuing", true); return; }
+  const at = nowIso();
+  const doc = {
+    permitId:e.id, activity:val("ra_activity"), persons:val("ra_persons"),
+    hazards, controls,
+    severity:val("ra_sev"), likelihood:val("ra_lik"),
+    residualSeverity:val("ra_rsev"), residualLikelihood:val("ra_rlik"),
+    preparedBy: risks[e.id]?.preparedBy || uid, preparedAt: risks[e.id]?.preparedAt || at,
+    updatedAt: at, updatedBy: uid
+  };
+  try{
+    if(send){
+      doc.sentAt = at; doc.sentBy = uid; doc.sentTo = "QHSE"; doc.qhseStatus = "sent";
+      doc.qhseRef = null; doc.qhseBy = null; doc.qhseNote = null; doc.qhseAt = null;
+      await db.doc("risks/"+e.id).set(doc);
+      await db.collection("updates").add({permitId:e.id, status:e.status, remark:"Risk assessment sent to QHSE", at, by:uid, kind:"admin"});
+      toast("Risk assessment sent to QHSE");
+    } else {
+      doc.qhseStatus = "draft";
+      await db.doc("risks/"+e.id).set(doc);
+      toast("Risk assessment saved");
+    }
+  }catch(err){ toast(writeErr(err), true); }
+}
+
+async function riskDecision(e, ok){
+  const val = id => (document.getElementById(id)?.value || "").trim();
+  const ref = val("ra_ref"), name = val("ra_qname"), note = val("ra_qnote");
+  if(!ref){ toast("Enter the QHSE reference so the decision is traceable", true); return; }
+  const at = nowIso();
+  try{
+    await db.doc("risks/"+e.id).update({qhseStatus: ok?"acknowledged":"rejected", qhseRef:ref, qhseBy:name || "QHSE", qhseNote:note || null, qhseAt:at, updatedAt:at, updatedBy:uid});
+    await db.collection("updates").add({permitId:e.id, status:e.status, remark:`QHSE ${ok?"accepted":"returned"} the risk assessment · ${ref}${note?" · "+note:""}`, at, by:uid, kind:"admin"});
+    toast(ok?"QHSE acceptance recorded. The permit can be issued.":"Risk assessment returned to the permit holder");
+  }catch(err){ toast(writeErr(err), true); }
+}
+
+async function riskRevise(e){
+  const at = nowIso();
+  try{
+    await db.doc("risks/"+e.id).update({qhseStatus:"draft", sentAt:null, revisedAt:at, updatedAt:at, updatedBy:uid});
+    ui.dtab = "risk"; toast("Assessment reopened for revision");
+  }catch(err){ toast(writeErr(err), true); }
 }
 function historyTab(e){
   const hist = [...e.history].sort((a,b)=>(b.at||"").localeCompare(a.at||""));
@@ -996,6 +1129,9 @@ function openHandover(){
       if(i.sce) bits.push(`SCE: ${i.sce}`);
       const ev24 = eventsOf(pk).filter(x => Date.now() - new Date(x.at) <= 864e5);
       if(ev24.length) bits.push(`Safety events in last 24 h: ${ev24.map(x => (EV_TYPES[x.type]||EV_TYPES.nearmiss).label).join(", ")}`);
+      const obOpen = obsOf(pk).filter(obsOpen);
+      if(obOpen.length){ const hi = obOpen.filter(o => o.severity==="high"||o.severity==="critical").length;
+        bits.push(`Observations open: ${obOpen.length}${hi?` (${hi} high or critical)`:""}`); }
       const insp = PLANTS[pk].units.filter(u => { const s = inspStatus(u.k); return s && s.level!=="ok"; }).map(u => `${u.label} ${inspStatus(u.k).type.toLowerCase()} ${inspStatus(u.k).level==="due"?"due":"soon"}`);
       if(insp.length) bits.push(`Inspections: ${insp.join("; ")}`);
       if(bits.length) lines.push(bits.join(" | ")); }
@@ -1003,7 +1139,7 @@ function openHandover(){
       const g = po.filter(e=>e.status===s); if(!g.length) continue;
       lines.push(`${STATUS[s].label.toUpperCase()} (${g.length})`);
       for(const e of g){ const lk = isoOf(e.id).filter(inForce).length, gd = gasDueLive(e), uc = unitConflict(e);
-        lines.push(`- ${e.code} | ${e.job}${unitOf(e)?" | "+unitName(unitOf(e)):""} | ${e.dept}${e.tag?" | "+e.tag:""} | opened ${fmtDT(e.opened)}${e.validUntil?" | valid to "+fmtDT(e.validUntil):""}${lk?` | ${lk} lock${lk>1?"s":""} on`:""}${e.overdue?" | PAST VALIDITY":""}${gd?" | GAS TEST DUE":""}${uc?" | UNIT CONFLICT":""}${e.remark?"\n    Remark: "+e.remark:""}`); }
+        lines.push(`- ${e.code} | ${e.job}${unitOf(e)?" | "+unitName(unitOf(e)):""} | ${e.dept}${e.tag?" | "+e.tag:""} | opened ${fmtDT(e.opened)}${e.validUntil?" | valid to "+fmtDT(e.validUntil):""}${lk?` | ${lk} lock${lk>1?"s":""} on`:""}${e.overdue?" | PAST VALIDITY":""}${gd?" | GAS TEST DUE":""}${uc?" | UNIT CONFLICT":""}${raState(e)!=="acknowledged"?` | RISK ASSESSMENT ${RA_STATE[raState(e)].label.toUpperCase()}`:""}${e.remark?"\n    Remark: "+e.remark:""}`); }
     }
     lines.push("");
   }
@@ -1087,7 +1223,26 @@ async function loadSamples(){
           removedAt: removed ? ts(now+s.c*h-36e5) : null, removedBy: removed ? uid : null, sample:true});
       }
       if(s.gas && ["active","completed"].includes(s.status)) await db.collection("gastests").add({permitId:ref.id, o2:20.9, lel:0, h2s:0, co:s.gasCo??2, point:"Worksite", instrument:"Multi-gas #3", at: ts(now - (s.gasAge??1)*h), by:uid, pass:true, fails:[], sample:true});
+      if(stage>=2){
+        const raAt = ts(new Date(opened).getTime()+45*6e4);
+        await db.doc("risks/"+ref.id).set({permitId:ref.id, activity:s.job,
+          persons:"Permit holder, work party and fire watch where required",
+          hazards:`Stored energy or process fluid released at ${s.location}\nContact with hot surfaces, moving parts or live electrical equipment\nChange in conditions during the shift`,
+          controls:`${s.iso || "Work area barricaded and signed; permit displayed at the worksite"}\nHazards and controls briefed to the work party before work starts\nSupervision by the permit holder throughout`,
+          severity:"3", likelihood:"3", residualSeverity:"2", residualLikelihood:"2",
+          preparedBy:uid, preparedAt:raAt, sentAt:raAt, sentBy:uid, sentTo:"QHSE", qhseStatus:"acknowledged",
+          qhseRef:`QHSE/RA/${data.code.slice(-4)}`, qhseBy:"QHSE officer", qhseAt:ts(new Date(opened).getTime()+60*6e4),
+          updatedAt:at, updatedBy:uid, sample:true});
+      }
     }
+    const OBS = [
+      {plant:"afam", type:"unsafe_condition", severity:"high", location:"Afam switchyard", description:"Loose scaffold board hanging from the gantry after the wind picked up.", action:"Area barricaded and the contractor asked to make it safe.", o:-3},
+      {plant:"omoku", type:"safe", severity:"low", location:"Omoku GT3 lube oil skid", description:"The work party stopped the job and re-briefed when the gas detector alarmed.", action:"Instrument swapped out and the job restarted after a passing test.", o:-5},
+      {plant:"transamadi", type:"environment", severity:"medium", location:"Trans Amadi black start house", description:"Small diesel spill inside the day tank bund.", action:"Spill kit used, bund cleaned and the drip tray replaced.", o:-10},
+      {plant:"afam", type:"improvement", severity:"low", location:"Afam control room", description:"Keep a second copy of the isolation register in the workshop.", action:"Raised with the permit office.", o:-2}
+    ];
+    for(const o of OBS) await db.collection("observations").add({plant:o.plant, type:o.type, severity:o.severity, location:o.location,
+      description:o.description, action:o.action, permitId:null, at:ts(now+o.o*h), status:"open", by:uid, createdAt:ts(now+o.o*h), sample:true});
     if(!Object.keys(units).length) await db.doc("meta/units").set({
       AF1:{mode:"outage", note:"Planned outage for combustion inspection", since:ts(now-6*h), by:uid},
       "OM-GT3":{mode:"standby", note:"Lube oil filter change", since:ts(now-8*h), by:uid},
@@ -1097,7 +1252,9 @@ async function loadSamples(){
 }
 async function removeSamples(){
   const ids = permits.filter(p=>p.sample).map(p=>p.id);
-  try{ for(const id of ids) await deletePermit(id, true); toast(`${ids.length} sample permits removed`); }catch(err){ toast(writeErr(err), true); }
+  try{ for(const id of ids) await deletePermit(id, true);
+    for(const o of observations.filter(x=>x.sample)) await db.doc("observations/"+o.id).delete().catch(()=>{});
+    toast(`${ids.length} sample permits and the sample observations removed`); }catch(err){ toast(writeErr(err), true); }
 }
 async function deletePermit(id, quiet){
   const ups = updates.filter(u=>u.permitId===id);
@@ -1108,6 +1265,8 @@ async function deletePermit(id, quiet){
   for(const t of gas.filter(x=>x.permitId===id)) await db.doc("gastests/"+t.id).delete().catch(()=>{});
   for(const ph of photos.filter(x=>x.permitId===id)){ await db.doc("photos/"+ph.id).delete().catch(()=>{}); if(assetsCap && ph.assetId) await assetsCap.delete(ph.assetId).catch(()=>{}); }
   if(jsas[id]) await db.doc("jsa/"+id).delete().catch(()=>{});
+  if(risks[id]) await db.doc("risks/"+id).delete().catch(()=>{});
+  for(const o of observations.filter(x=>x.permitId===id)) await db.doc("observations/"+o.id).update({permitId:null}).catch(()=>{});
   if(!quiet) toast("Permit deleted");
 }
 
@@ -1151,6 +1310,10 @@ function unitConflict(e){
 function gates(e, target){
   const out = [], locks = isoOf(e.id);
   if(target==="issued" || target==="active"){
+    const rs = raState(e);
+    if(rs==="none" || rs==="draft") out.push("Risk assessment not sent to QHSE. Complete it on the Risk assessment tab and send it.");
+    else if(rs==="sent") out.push("Risk assessment is with QHSE. Record their acceptance before the permit is issued.");
+    else if(rs==="rejected") out.push("QHSE returned the risk assessment. Revise it and send it again.");
     const notReady = locks.filter(l=>!l.removedAt && lockState(l)!=="verified");
     if(notReady.length) out.push(`${notReady.length} isolation${notReady.length>1?"s":""} not yet applied and independently verified`);
     const g = gasStatus(e); if(g && g.due) out.push("Passing gas test needed. "+g.why);
@@ -1179,7 +1342,7 @@ function chainState(e){
 }
 const ACTIONS = {
   isolate:{label:"Start isolation", to:"isolation", who:"admin", decl:"Isolation of the listed energy sources has started under this permit."},
-  issue:{label:"Issue permit", to:"issued", who:"admin", decl:"I have checked the isolations, gas test and worksite. The hazards and controls have been explained and the permit can be issued."},
+  issue:{label:"Issue permit", to:"issued", who:"admin", decl:"I have checked the isolations, gas test and worksite. The risk assessment has been accepted by QHSE. The hazards and controls have been explained and the permit can be issued."},
   accept:{label:"Accept permit", to:"active", who:"lead", decl:"I have seen the isolations, I understand the hazards and controls, and I accept responsibility for the work party."},
   suspend:{label:"Suspend work", to:"suspended", who:"lead", decl:"Work has stopped and the site is left safe. Isolations stay in place."},
   resume:{label:"Resume work", to:"active", who:"lead", decl:"Conditions have been rechecked and it is safe to resume."},
@@ -1578,6 +1741,28 @@ function openGasLimits(){
 }
 
 /* ============ SAFETY EVENTS, MAINTENANCE COUNTERS, TRENDS ============ */
+/* ---------- observations & risk assessment reference ---------- */
+const OBS_TYPES = {
+  safe:{label:"Safe act or good practice", c:"--ok", hint:"Something done well, worth repeating"},
+  unsafe_act:{label:"Unsafe act", c:"--warn", hint:"A person's action that raised the risk"},
+  unsafe_condition:{label:"Unsafe condition", c:"--danger", hint:"A hazard in the plant or workplace"},
+  environment:{label:"Environmental", c:"--teal", hint:"Spill, emission, waste or drainage"},
+  improvement:{label:"Improvement suggestion", c:"--info", hint:"An idea that would make the job safer"}
+};
+const OBS_SEVERITY = {low:{label:"Low", c:"--muted"}, medium:{label:"Medium", c:"--info"}, high:{label:"High", c:"--warn"}, critical:{label:"Critical", c:"--danger"}};
+const RA_STATE = {
+  none:{label:"Not started", c:"--muted"},
+  draft:{label:"Draft", c:"--info"},
+  sent:{label:"With QHSE", c:"--warn"},
+  acknowledged:{label:"QHSE accepted", c:"--ok"},
+  rejected:{label:"Returned by QHSE", c:"--danger"}
+};
+const RISK_BAND = score => score >= 16 ? {label:"Critical", c:"--danger"} : score >= 10 ? {label:"High", c:"--danger"} : score >= 5 ? {label:"Medium", c:"--warn"} : {label:"Low", c:"--ok"};
+const raState = e => { const r = risks[e.id]; if(!r || !r.preparedAt) return "none"; if(r.qhseStatus==="acknowledged") return "acknowledged"; if(r.qhseStatus==="rejected") return "rejected"; if(r.sentAt) return "sent"; return "draft"; };
+const raScore = (s, l) => (Number(s)||0) * (Number(l)||0);
+const obsOf = pk => observations.filter(x => (PLANTS[x.plant] ? x.plant : "afam") === pk);
+const obsOpen = x => (x.status||"open") !== "closed";
+
 const EV_TYPES = {
   nearmiss:{label:"Near miss", c:"--info"}, unsafe:{label:"Unsafe act or condition", c:"--warn"},
   firstaid:{label:"First aid case", c:"--warn"}, medical:{label:"Medical treatment case", c:"--danger"},
@@ -1677,6 +1862,9 @@ function plantStats(pk, all){
     ltiAt: ltiDate(pk), ltiDays: ltiDate(pk) ? Math.max(0, Math.floor((Date.now() - new Date(ltiDate(pk))) / 864e5)) : null,
     pk, ev30: eventsOf(pk).filter(x => Date.now() - new Date(x.at) <= 30*864e5),
     nearMiss30: eventsOf(pk).filter(x => ["nearmiss","unsafe"].includes(x.type) && Date.now() - new Date(x.at) <= 30*864e5).length,
+    obs30: obsOf(pk).filter(x => x.at && Date.now() - new Date(x.at) <= 30*864e5),
+    obsOpen: obsOf(pk).filter(obsOpen).length,
+    obsHigh: obsOf(pk).filter(x => obsOpen(x) && (x.severity==="high"||x.severity==="critical")).length,
     inspAlerts: PLANTS[pk].units.filter(u => { const s = inspStatus(u.k); return s && s.level!=="ok"; }).length };
 }
 function renderOverview(all){
@@ -1715,6 +1903,7 @@ function renderOverview(all){
         <dt>Shift charge engineer</dt><dd>${i.sce ? esc(i.sce) : '<span class="dash">Not set</span>'}</dd>
         <dt>Days since last LTI</dt><dd>${x.ltiDays !== null ? `<b style="font-size:16px">${x.ltiDays}</b> <span class="ai-note">since ${fmtD(x.ltiAt)}</span>` : '<span class="dash">Not recorded</span>'}</dd>
         <dt>Safety events, 30 days</dt><dd>${x.ev30.length ? `${x.nearMiss30} near miss or unsafe · ${x.ev30.length - x.nearMiss30} other` : "None reported"} · <button class="lk" type="button" data-evlog="${x.pk}">View log</button>${(role==="lead"||role==="admin") ? ` · <button class="lk" type="button" data-evreport="${x.pk}">Report</button>` : ""}</dd>
+        <dt>Observations, 30 days</dt><dd>${x.obs30.length ? `${x.obs30.length} reported · ${x.obsOpen} with action open${x.obsHigh ? ` · ${x.obsHigh} high or critical` : ""}` : "None reported"} · <button class="lk" type="button" data-obsview="1">View</button>${(role==="lead"||role==="admin") ? ` · <button class="lk" type="button" data-obsreport="${x.pk}">Report</button>` : ""}</dd>
         ${i.note ? `<dt>Plant note</dt><dd>${esc(i.note)}</dd>` : ""}
       </dl>
       ${trendSvg(x.pk)}
@@ -1826,6 +2015,7 @@ function renderAnalytics(all){
     return pairs.map(([k,v])=>`<div class="hbar" data-tip="${esc(k)}: ${v}"><span class="k" title="${esc(k)}">${esc(k)}</span><span class="t"><span style="width:${(v/mx)*100}%"></span></span><span class="v">${v}</span></div>`).join(""); };
   const count = (arr, key) => { const m = new Map(); for(const e of arr){ const k = key(e); if(!k) continue; m.set(k,(m.get(k)||0)+1); } return [...m.entries()].sort((a,b)=>b[1]-a[1]); };
   const last90 = all.filter(e=>inLast(e.createdAt||e.opened, 90));
+  const obs90 = observations.filter(o => (ui.plant==="all" || (PLANTS[o.plant]?o.plant:"afam")===ui.plant) && inLast(o.at, 90));
   const tile = (n, l) => `<div class="an-tile"><div class="n">${n}</div><div class="l">${l}</div></div>`;
   $("#vAnalytics").innerHTML = `
     <div class="an-tiles">
@@ -1839,11 +2029,99 @@ function renderAnalytics(all){
     <div class="an-grid">
       <div class="an-card"><h3>Permits raised per month</h3>${monthSvg}</div>
       <div class="an-card"><h3>Safety events, last 90 days</h3>${hbars(count(events.filter(v => (ui.plant==="all" || (PLANTS[v.plant]?v.plant:"afam")===ui.plant) && Date.now() - new Date(v.at) <= 90*864e5), v => (EV_TYPES[v.type]||EV_TYPES.nearmiss).label), "No safety events reported in the last 90 days.")}</div>
+      <div class="an-card"><h3>Observations, last 90 days</h3>${hbars(count(obs90, o => (OBS_TYPES[o.type]||OBS_TYPES.unsafe_condition).label), "No observations reported in the last 90 days.")}</div>
       ${ui.plant==="all" ? `<div class="an-card"><h3>By plant, last 90 days</h3>${hbars(count(last90, e=>PLANTS[plantOf(e)].name), "No permits in the last 90 days.")}</div>` : ""}
       <div class="an-card"><h3>By department, last 90 days</h3>${hbars(count(last90, e=>e.dept), "No permits in the last 90 days.")}</div>
       <div class="an-card"><h3>By permit type, last 90 days</h3>${hbars(count(last90, e=>TYPES[e.type]?.label), "No permits in the last 90 days.")}</div>
       <div class="an-card"><h3>Most-permitted equipment</h3><div class="ai-note">Repeat work on the same tag can point to a reliability problem worth a root cause analysis.</div>${hbars(count(all, e=>e.tag).slice(0,8), "No equipment tags recorded yet.")}</div>
     </div>`;
+}
+
+/* ============ OBSERVATIONS ============ */
+function renderObservations(all){
+  const keys = ui.plant==="all" ? Object.keys(PLANTS) : [ui.plant];
+  const base = observations.filter(o => keys.includes(PLANTS[o.plant] ? o.plant : "afam"));
+  const in30 = x => x.at && Date.now() - new Date(x.at).getTime() <= 30*864e5;
+  const open = base.filter(obsOpen);
+  const rows = base
+    .filter(o => !ui.obsType || o.type===ui.obsType)
+    .filter(o => ui.obsStatus==="all" ? true : ui.obsStatus==="open" ? obsOpen(o) : !obsOpen(o))
+    .filter(o => { const q=(ui.obsQ||"").trim().toLowerCase(); return !q || [o.description,o.location,o.action,PLANTS[o.plant]?.name,OBS_TYPES[o.type]?.label].some(v=>String(v||"").toLowerCase().includes(q)); })
+    .sort((a,b)=>(b.at||"").localeCompare(a.at||""));
+  const tile = (n,l,bad) => `<div class="an-tile"><div class="n"${bad&&n?' style="color:var(--danger)"':""}>${n}</div><div class="l">${l}</div></div>`;
+  const high = open.filter(o => o.severity==="high" || o.severity==="critical").length;
+  $("#vObservations").innerHTML = `
+    <div class="an-tiles">
+      ${tile(base.filter(in30).length, "Observations reported, last 30 days")}
+      ${tile(open.length, "With action still open")}
+      ${tile(high, "Open, high or critical", true)}
+      ${tile(base.filter(o=>o.type==="safe" && in30(o)).length, "Safe acts and good practice, 30 days")}
+    </div>
+    <div class="toolbar">
+      <div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="obsQ" type="search" placeholder="Search observation, location, action" value="${esc(ui.obsQ)}" aria-label="Search observations"></div>
+      <select class="f" id="obsType" aria-label="Observation type"><option value="">All types</option>${Object.entries(OBS_TYPES).map(([k,t])=>`<option value="${k}"${ui.obsType===k?" selected":""}>${t.label}</option>`).join("")}</select>
+      <div class="seg" role="group" aria-label="Action state">
+        ${[["open","Action open"],["closed","Closed"],["all","All"]].map(([s,l])=>`<button type="button" data-obs-status="${s}" class="${ui.obsStatus===s?"on":""}">${l}</button>`).join("")}
+      </div>
+      <span class="count">${rows.length} of ${base.length}</span>
+      ${role!=="viewer" ? `<button class="btn pri" type="button" data-act="obsnew" data-pk="${ui.plant!=="all"?ui.plant:"afam"}">Report observation</button>` : ""}
+    </div>
+    <div style="padding:14px">
+      ${rows.length ? `<div class="evlist">${rows.map(o=>{
+        const t = OBS_TYPES[o.type] || OBS_TYPES.unsafe_condition, sv = OBS_SEVERITY[o.severity] || OBS_SEVERITY.medium;
+        const pm = o.permitId ? permits.find(p=>p.id===o.permitId) : null;
+        const closed = !obsOpen(o);
+        return `<div class="ev" style="--ec:var(${t.c})">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="lk-state" style="--pc:var(${t.c})">${t.label}</span><span class="lk-state" style="--pc:var(${sv.c})">${sv.label}</span>
+            <span class="ai-meta">${fmtDT(o.at)} · ${esc(PLANTS[o.plant]?.name||"Afam")}${o.location?" · "+esc(o.location):""}${pm?" · "+esc(pm.code):""}</span></div>
+          <div>${esc(o.description)}</div>
+          ${o.action?`<div class="ai-meta">Action taken: ${esc(o.action)}</div>`:""}
+          <div class="ai-meta">Reported by ${esc(who(o.by))}${closed?` · closed ${fmtDT(o.closedAt)} by ${esc(who(o.closedBy))}`:" · action open"}</div>
+          ${(role==="admin"||role==="lead") && !closed ? `<div><button class="ibtn go" type="button" data-act="obsclose" data-obs="${o.id}">Close action</button></div>` : ""}
+        </div>`;}).join("")}</div>`
+      : `<div class="empty"><h3>No observations match</h3><p>Change the filter, or report the first observation for ${ui.plant==="all"?"the three plants":esc(PLANTS[ui.plant].name)}.</p>${role!=="viewer"?`<div class="row"><button class="btn pri" type="button" data-act="obsnew" data-pk="${ui.plant!=="all"?ui.plant:"afam"}">Report observation</button></div>`:""}</div>`}
+    </div>
+    <div class="ai-note" style="padding:0 14px 14px">Observations are day-to-day HSE notes: unsafe acts and conditions, safe practice worth repeating, environmental issues and improvement ideas. Safety events (near misses, injuries, dangerous occurrences) are logged separately against each plant.</div>`;
+  const qi = $("#obsQ");
+  if(qi) qi.oninput = ev => { ui.obsQ = ev.target.value; renderObservations(all); const el = $("#obsQ"); if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+  const ti = $("#obsType");
+  if(ti) ti.onchange = ev => { ui.obsType = ev.target.value; render(); };
+}
+
+function openObservation(pk){
+  const keys = Object.keys(PLANTS), P = PLANTS[pk] ? pk : "afam";
+  const openP = effectiveAll().filter(e=>e.isOpen && (ui.plant==="all" || plantOf(e)===ui.plant));
+  modal(`${esc(PLANTS[P].name)} · HSE`, "Report an observation",
+    `<div class="grid2">
+      <div class="fld"><label for="ob_plant">Plant</label><select id="ob_plant">${keys.map(k=>`<option value="${k}"${k===P?" selected":""}>${PLANTS[k].name}</option>`).join("")}</select></div>
+      <div class="fld"><label for="ob_type">Type</label><select id="ob_type">${Object.entries(OBS_TYPES).map(([k,t])=>`<option value="${k}"${k==="unsafe_condition"?" selected":""}>${t.label} · ${t.hint}</option>`).join("")}</select></div>
+      <div class="fld"><label for="ob_sev">Severity</label><select id="ob_sev">${Object.entries(OBS_SEVERITY).map(([k,s])=>`<option value="${k}"${k==="medium"?" selected":""}>${s.label}</option>`).join("")}</select></div>
+      <div class="fld"><label for="ob_at">When</label><input id="ob_at" type="datetime-local" value="${toLocal(nowIso())}"></div>
+      <div class="fld"><label for="ob_loc">Location</label><input id="ob_loc" maxlength="120" placeholder="e.g. GT3 lube oil skid"></div>
+      <div class="fld"><label for="ob_pt">Linked permit (optional)</label><select id="ob_pt"><option value="">None</option>${openP.map(e=>`<option value="${e.id}">${esc(e.code)} · ${esc(String(e.job).slice(0,42))}</option>`).join("")}</select></div>
+      <div class="fld full"><label for="ob_desc">What did you see? *</label><textarea id="ob_desc" maxlength="800" placeholder="Describe the act, condition or good practice and the hazard"></textarea></div>
+      <div class="fld full"><label for="ob_act">Action taken or suggested</label><textarea id="ob_act" maxlength="600" placeholder="e.g. Area barricaded and the supervisor informed"></textarea></div>
+    </div>
+    <div class="ai-note">Observations are visible to everyone on the board. Describe the act, condition or practice, not people's names.</div>`,
+    `<button class="btn" type="button" data-close="1">Cancel</button><button class="btn pri" type="button" id="ob_go">Submit observation</button>`);
+  $("#ob_go").onclick = async () => {
+    const desc = $("#ob_desc").value.trim(); if(!desc){ mErr("Describe the observation."); return; }
+    const at = fromLocal($("#ob_at").value) || nowIso();
+    if(new Date(at) > new Date(Date.now() + 6e4)){ mErr("The time can't be in the future."); return; }
+    $("#ob_go").disabled = true;
+    try{
+      await db.collection("observations").add({plant:$("#ob_plant").value, type:$("#ob_type").value, severity:$("#ob_sev").value, at,
+        location:$("#ob_loc").value.trim(), description:desc, action:$("#ob_act").value.trim(), permitId:$("#ob_pt").value || null,
+        status:"open", by:uid, createdAt:nowIso()});
+      toast("Observation reported"); closeLayer(); setView("observations");
+    }catch(err){ $("#ob_go").disabled = false; mErr(writeErr(err)); }
+  };
+}
+
+async function closeObservation(id){
+  const o = observations.find(x=>x.id===id); if(!o) return;
+  try{ await db.doc("observations/"+id).update({status:"closed", closedAt:nowIso(), closedBy:uid}); toast("Observation action closed"); }
+  catch(err){ toast(writeErr(err), true); }
 }
 
 /* ============ AI ============ */
@@ -2089,6 +2367,9 @@ document.addEventListener("click", async ev => {
   const evr = t.closest("[data-evreport]"); if(evr){ openEvent(evr.dataset.evreport); return; }
   const evl = t.closest("[data-evlog]"); if(evl){ openEventLog(evl.dataset.evlog); return; }
   const pin = t.closest("[data-plantinfo]"); if(pin){ openPlantInfo(pin.dataset.plantinfo); return; }
+  const orb = t.closest("[data-obsreport]"); if(orb){ openObservation(orb.dataset.obsreport); return; }
+  const ovb = t.closest("[data-obsview]"); if(ovb){ setView("observations"); return; }
+  const osb = t.closest("[data-obs-status]"); if(osb){ ui.obsStatus = osb.dataset.obsStatus; render(); return; }
   const pl = t.closest("[data-plant]"); if(pl){ ui.plant = pl.dataset.plant; ui.kpi = ""; try{ localStorage.setItem("ptw-plant", ui.plant); }catch{} render(); return; }
   const uc = t.closest("[data-unit]"); if(uc && !uc.disabled){ openUnit(uc.dataset.unit); return; }
   const dt = t.closest("[data-dtab]"); if(dt){ ui.dtab = dt.dataset.dtab; ui.confirmLock = null; render(); return; }
@@ -2118,6 +2399,13 @@ document.addEventListener("click", async ev => {
   else if(act==="jsa"){ if(ui.drawer) aiJsa(ui.drawer); }
   else if(act==="aireview"){ if(ui.drawer) aiReview(ui.drawer); }
   else if(act==="aistop"){ aiRun[ui.drawer]?.ctl?.abort(); }
+  else if(act==="rasave"){ const e = cur(); if(e){ a.disabled = true; await riskSave(e, false); a.disabled = false; } }
+  else if(act==="rasend"){ const e = cur(); if(e){ a.disabled = true; await riskSave(e, true); a.disabled = false; } }
+  else if(act==="raack"){ const e = cur(); if(e){ a.disabled = true; await riskDecision(e, true); a.disabled = false; } }
+  else if(act==="rareject"){ const e = cur(); if(e){ a.disabled = true; await riskDecision(e, false); a.disabled = false; } }
+  else if(act==="rarevise"){ const e = cur(); if(e) await riskRevise(e); }
+  else if(act==="obsnew"){ openObservation(a.dataset.pk || (ui.plant!=="all"?ui.plant:"afam")); }
+  else if(act==="obsclose"){ a.disabled = true; try{ await closeObservation(a.dataset.obs); } finally{ a.disabled = false; } }
   else if(act==="new") openForm(null);
   else if(act==="samples"){ a.disabled = true; await loadSamples(); }
   else if(act==="rmsamples") await removeSamples();
@@ -2140,7 +2428,7 @@ document.addEventListener("mousemove", ev => { const h = ev.target.closest?.("[d
   tipEl.textContent = h.dataset.tip; tipEl.hidden = false; const x = Math.min(ev.clientX+14, innerWidth - tipEl.offsetWidth - 8); tipEl.style.left = x+"px"; tipEl.style.top = (ev.clientY+14)+"px"; });
 function setView(v){ ui.view = v; document.querySelectorAll("#views button").forEach(b=>b.classList.toggle("on", b.dataset.view===v));
   try{ localStorage.setItem("ptw-view", v); }catch{}
-  $("#vOverview").hidden = v!=="overview"; $("#vBoard").hidden = v!=="board"; $("#vTimeline").hidden = v!=="timeline"; $("#vAnalytics").hidden = v!=="analytics"; render(); }
+  $("#vOverview").hidden = v!=="overview"; $("#vBoard").hidden = v!=="board"; $("#vTimeline").hidden = v!=="timeline"; $("#vAnalytics").hidden = v!=="analytics"; $("#vObservations").hidden = v!=="observations"; render(); }
 document.addEventListener("keydown", ev => { if(ev.key==="Escape"){ if($("#layer").innerHTML) closeLayer(); else if(ui.tv) setTv(false); } });
 $("#q").addEventListener("input", ev => { ui.q = ev.target.value; render(); });
 function syncScope(){ document.querySelectorAll("#scope button").forEach(b=>b.classList.toggle("on", b.dataset.v===ui.scope && !ui.kpi)); }
@@ -2159,7 +2447,7 @@ $("#btnTv").onclick = () => setTv(true);
 $("#tvExit").onclick = () => setTv(false);
 
 /* ---------- boot ---------- */
-try{ const v = localStorage.getItem("ptw-view"); if(["overview","board","timeline","analytics"].includes(v) && v!=="board") setTimeout(() => setView(v), 0); }catch{}
+try{ const v = localStorage.getItem("ptw-view"); if(["overview","board","timeline","observations","analytics"].includes(v) && v!=="board") setTimeout(() => setView(v), 0); }catch{}
 tick(); setInterval(tick, 1000);
 setInterval(() => { if(!$("#layer").innerHTML || ui.drawer) render(); }, 60000);
 render();
@@ -2203,6 +2491,10 @@ render();
   coll("gastests", v => gas = v);
   coll("photos", v => photos = v);
   coll("events", v => events = v);
+  coll("observations", v => observations = v);
+  db.collection("risks").onSnapshot(snap => {
+    const next = {}; for(const d of snap.docs) next[d.id] = d.data(); risks = next; if(ui.drawer) render();
+  }, ()=>{});
   coll("plantlog", v => plantlog = v);
   db.collection("jsa").onSnapshot(snap => { const n = {}; for(const d of snap.docs) n[d.id] = d.data(); jsas = n; if(ui.drawer) render(); }, ()=>{});
   db.doc("meta/plants").onSnapshot(s => { plantInfo = s.exists ? {...s.data()} : {}; render(); }, ()=>{});
