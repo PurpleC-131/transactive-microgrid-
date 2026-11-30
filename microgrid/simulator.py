@@ -21,7 +21,7 @@ class MicrogridSimulator:
         self.interval_min = interval_min
         self.history = []
         self.last_mcp = None
-        self.pending_orders = []          # external (user-placed) orders
+        self.open_orders = []             # persistent (user-placed) orders; survive across intervals
 
     def _make_households(self, seed):
         configs = [
@@ -68,13 +68,12 @@ class MicrogridSimulator:
         self.last_bids = bids
         self.last_asks = asks
 
-        # Merge any external (user-placed) orders into this interval's book
-        for o in self.pending_orders:
+# Inject persistent (user-placed) orders into this interval's book
+        for o in self.open_orders:
             if o.side == "bid":
                 bids.append(o)
             else:
                 asks.append(o)
-        self.pending_orders = []
 
         trades, mcp, volume = clear_market(bids, asks, self.step_index())
         if mcp is not None:
@@ -95,10 +94,21 @@ class MicrogridSimulator:
                 continue
             if o.quantity_kwh > 1e-6:
                 grid_export += o.quantity_kwh
-                trades.append(Trade(self.step_index(), "Grid", o.participant, o.quantity_kwh, GRID_SELL))
+                trades.append(Trade(self.step_index(), "Grid", o.quantity_kwh, GRID_SELL))
 
         for t in trades:
             self.ledger.record(t)
+
+        # Reduce persistent open orders by what they traded this interval, drop filled ones
+        remaining = []
+        for o in self.open_orders:
+            traded = sum(t.quantity_kwh for t in trades
+                         if ((o.side == "bid" and t.buyer == o.participant) or
+                             (o.side == "ask" and t.seller == o.participant)))
+            o.quantity_kwh -= traded
+            if o.quantity_kwh > 1e-6:
+                remaining.append(o)
+        self.open_orders = remaining
 
         # Dispatch the battery from its cleared trades
         batt_energy = 0.0
@@ -128,7 +138,7 @@ class MicrogridSimulator:
         return len(self.history)
 
     def submit_order(self, participant, side, quantity_kwh, price):
-        """Inject an external (user-placed) order; clears on the next interval."""
+        """Inject an external (user-placed) standing order; persists until fully filled."""
         if side not in ("bid", "ask"):
             raise ValueError("side must be 'bid' or 'ask'")
-        self.pending_orders.append(Order(participant, side, float(quantity_kwh), float(price)))
+        self.open_orders.append(Order(participant, side, float(quantity_kwh), float(price)))
